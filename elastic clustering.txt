@@ -1,0 +1,215 @@
+You're looking to set up an **Elasticsearch cluster with 9 nodes**: 3 master, 2 data, 2 ingest, and 2 coordinating nodes. The node type you forgot is the **coordinating-only node**.
+
+Here's a step-by-step guide:
+
+## **Prerequisites**
+- 9 servers (or VMs) with:
+  - Minimum 2GB RAM each (8GB+ recommended for production)
+  - Java 11 or 17 installed
+  - Same Elasticsearch version on all nodes
+  - Network connectivity between all nodes
+
+---
+
+## **Step 1: Download & Install Elasticsearch**
+
+On **all 9 nodes**:
+```bash
+# Download Elasticsearch
+wget https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-8.x.x-linux-x86_64.tar.gz
+# Extract
+tar -xzf elasticsearch-8.x.x-linux-x86_64.tar.gz
+# Move to /usr/share
+sudo mv elasticsearch-8.x.x /usr/share/elasticsearch
+```
+
+---
+
+## **Step 2: Configure Master Nodes (3 nodes)**
+
+Edit `/usr/share/elasticsearch/config/elasticsearch.yml` on **each master node**:
+
+```yaml
+# Node 1 (master-1)
+cluster.name: production-cluster
+node.name: master-1
+node.roles: [master]
+path.data: /var/lib/elasticsearch
+path.logs: /var/log/elasticsearch
+network.host: [_local_, _site_]
+http.port: 9200
+transport.port: 9300
+discovery.seed_hosts: ["master-1-ip:9300", "master-2-ip:9300", "master-3-ip:9300"]
+cluster.initial_master_nodes: ["master-1", "master-2", "master-3"]
+```
+
+**For master-2 and master-3**, change:
+- `node.name: master-2` / `master-3`
+- `network.host` to respective IPs
+
+---
+
+## **Step 3: Configure Data Nodes (2 nodes)**
+
+On each data node:
+```yaml
+cluster.name: production-cluster
+node.name: data-1  # data-2 for second node
+node.roles: [data]
+path.data: /var/lib/elasticsearch
+path.logs: /var/log/elasticsearch
+network.host: [_local_, _site_]
+http.port: 9200
+transport.port: 9300
+discovery.seed_hosts: ["master-1-ip:9300", "master-2-ip:9300", "master-3-ip:9300"]
+```
+
+---
+
+## **Step 4: Configure Ingest Nodes (2 nodes)**
+
+On each ingest node:
+```yaml
+cluster.name: production-cluster
+node.name: ingest-1  # ingest-2 for second node
+node.roles: [ingest]
+path.data: /var/lib/elasticsearch
+path.logs: /var/log/elasticsearch
+network.host: [_local_, _site_]
+http.port: 9200
+transport.port: 9300
+discovery.seed_hosts: ["master-1-ip:9300", "master-2-ip:9300", "master-3-ip:9300"]
+```
+
+---
+
+## **Step 5: Configure Coordinating-Only Nodes (2 nodes)**
+
+These are the nodes you forgot! On each coordinating node:
+```yaml
+cluster.name: production-cluster
+node.name: coord-1  # coord-2 for second node
+node.roles: []  # Empty means coordinating-only node
+path.data: /var/lib/elasticsearch
+path.logs: /var/log/elasticsearch
+network.host: [_local_, _site_]
+http.port: 9200
+transport.port: 9300
+discovery.seed_hosts: ["master-1-ip:9300", "master-2-ip:9300", "master-3-ip:9300"]
+```
+
+---
+
+## **Step 6: Set System Limits & Permissions**
+
+On all nodes:
+```bash
+# Increase system limits
+sudo nano /etc/security/limits.conf
+# Add:
+elasticsearch soft nofile 65536
+elasticsearch hard nofile 65536
+elasticsearch soft memlock unlimited
+elasticsearch hard memlock unlimited
+
+# Increase virtual memory
+sudo nano /etc/sysctl.conf
+# Add:
+vm.max_map_count=262144
+# Apply
+sudo sysctl -p
+
+# Create elasticsearch user
+sudo useradd elasticsearch
+sudo chown -R elasticsearch:elasticsearch /usr/share/elasticsearch
+```
+
+---
+
+## **Step 7: Start Elasticsearch**
+
+**Start in this order:**
+1. **Master nodes first** (all 3)
+2. **Data nodes**
+3. **Ingest nodes**
+4. **Coordinating nodes**
+
+```bash
+sudo -u elasticsearch /usr/share/elasticsearch/bin/elasticsearch -d
+```
+
+Or create a systemd service (recommended for production):
+```bash
+sudo /usr/share/elasticsearch/bin/elasticsearch-service-templates
+sudo cp /usr/share/elasticsearch/service-templates/systemd/elasticsearch.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable elasticsearch
+sudo systemctl start elasticsearch
+```
+
+---
+
+## **Step 8: Verify Cluster Health**
+
+```bash
+# Check from any node
+curl -X GET "localhost:9200/_cluster/health?pretty"
+curl -X GET "localhost:9200/_cat/nodes?v"
+```
+
+Expected output should show 9 nodes and status "green".
+
+---
+
+## **Step 9: Configure Elasticsearch for Production**
+
+### **Security (Essential for 8.x+)**
+```bash
+# On one node, generate passwords
+sudo /usr/share/elasticsearch/bin/elasticsearch-setup-passwords auto
+```
+
+### **JVM Heap Settings**
+Edit `/usr/share/elasticsearch/config/jvm.options`:
+```
+-Xms4g  # Set to 50% of available RAM, max 32GB
+-Xmx4g  # Same as Xms
+```
+
+---
+
+## **Step 10: Configure Client Connections**
+
+Direct all client traffic to **coordinating nodes**:
+```yaml
+# In your application config
+hosts: ["coord-1-ip:9200", "coord-2-ip:9200"]
+```
+
+---
+
+## **Important Considerations**
+
+1. **Firewall**: Open ports 9200 (HTTP) and 9300 (transport) between all nodes
+2. **Storage**: Use SSDs for data nodes, separate disks for logs
+3. **Monitoring**: Install Kibana and configure monitoring
+4. **Backup**: Configure snapshot repository
+5. **Disaster Recovery**: Spread nodes across availability zones if possible
+
+---
+
+## **Troubleshooting Tips**
+
+1. If cluster won't form:
+   - Check `discovery.seed_hosts` are correct
+   - Verify all master nodes are reachable on port 9300
+   - Check logs in `/var/log/elasticsearch/`
+
+2. To check node roles:
+   ```bash
+   curl "localhost:9200/_cat/nodes?v&h=name,node.role"
+   ```
+
+3. Minimum master nodes should be 2 (quorum of 3): `(3/2)+1 = 2`
+
+Would you like me to elaborate on any specific part or provide configuration for a specific cloud provider?
